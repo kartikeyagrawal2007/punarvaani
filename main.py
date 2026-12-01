@@ -308,7 +308,9 @@ def _make_dataset(args, vocab, split: str, data_dir: str, is_dedicated: bool):
         phoneme_vocab=vocab,
         split=split,
         val_split=args.val_split,
-        sample_size=args.sample_size,
+        # Only the training set is subsampled: validation and test always use every clip, so runs on
+        # different fractions of the data are scored on the same clips.
+        sample_size=args.sample_size if split == "train" else 1.0,
         is_dedicated_split=is_dedicated,
         num_frames=args.num_frames,
         max_frames=args.max_frames,
@@ -621,8 +623,23 @@ def run_inference(
     }
 
 
+def set_seed(seed: int) -> None:
+    """Seed Python, NumPy and PyTorch (CPU and all GPUs)."""
+    import random
+
+    import numpy as np
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
 def main():
     args = load_args()
+    if getattr(args, "seed", None) is not None:
+        set_seed(args.seed)
+        print(f" Seed: {args.seed}")
     device = torch.device(
         args.device if torch.cuda.is_available() and "cuda" in args.device else "cpu"
     )

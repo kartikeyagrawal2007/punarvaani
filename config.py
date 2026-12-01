@@ -104,8 +104,10 @@ def load_args():
 
     # Training and inference parameters
     parser.add_argument('--epochs', type=int, default=20, help="Number of training epochs")
-    parser.add_argument('--sample_size', type=float, default=1.0, help="Percentage of the dataset to use for training")
+    parser.add_argument('--sample_size', type=float, default=1.0, help="Fraction (0-1] of the training clips to use; validation and test always use all clips")
     parser.add_argument('--mode', type=str, choices=['train', 'infer', 'eval'], default='train', help="Mode to run: 'train', 'infer' or 'eval'")
+    parser.add_argument('--seed', type=int, default=None,
+                        help="Fix the random seed (weight init, data order, dropout) so a run can be repeated with other seeds; default: not fixed")
 
     args = parser.parse_args()
 
