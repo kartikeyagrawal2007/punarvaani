@@ -257,6 +257,45 @@ class HindiPhonemeTranslator:
         return [self.translate(p, max_new_tokens=max_new_tokens) for p in phoneme_sequences]
 
 
+def pad_collate(features: List[dict], pad_id: int) -> dict:
+    """Pad a batch to its longest row: input_ids with pad_id, attention_mask with 0, labels with -100."""
+    width = max(len(f["input_ids"]) for f in features)
+    out = {"input_ids": [], "attention_mask": [], "labels": []}
+    for f in features:
+        pad = width - len(f["input_ids"])
+        out["input_ids"].append(list(f["input_ids"]) + [pad_id] * pad)
+        out["attention_mask"].append(list(f["attention_mask"]) + [0] * pad)
+        out["labels"].append(list(f["labels"]) + [-100] * pad)
+    return {k: torch.tensor(v, dtype=torch.long) for k, v in out.items()}
+
+
+def time_limit_callback(max_hours: float, clock=None):
+    """A TrainerCallback that ends training after max_hours with a last evaluation and checkpoint."""
+    import time
+
+    from transformers import TrainerCallback
+
+    clock = clock or time.time
+
+    class TimeLimit(TrainerCallback):
+        def __init__(self):
+            self.start = None
+
+        def on_train_begin(self, args, state, control, **kwargs):
+            self.start = clock()
+
+        def on_step_end(self, args, state, control, **kwargs):
+            if self.start is not None and clock() - self.start > max_hours * 3600:
+                print(f"[Sarvam] time limit of {max_hours} h reached at step {state.global_step}: "
+                      "evaluating, saving and stopping")
+                control.should_evaluate = True
+                control.should_save = True
+                control.should_training_stop = True
+            return control
+
+    return TimeLimit()
+
+
 # Standalone training script template for teammate fine-tuning Sarvam-1
 def train_sarvam_lora(
     train_jsonl_path: str,
@@ -272,6 +311,11 @@ def train_sarvam_lora(
     resume_from_checkpoint: Optional[str] = None,
     bf16: Optional[bool] = None,
     init_adapter: Optional[str] = None,
+    gradient_checkpointing: bool = False,
+    dynamic_padding: bool = False,
+    save_total_limit: int = 5,
+    max_hours: Optional[float] = None,
+    half_base: bool = False,
 ):
     """
     Utility function for the teammate fine-tuning Sarvam-1.
@@ -279,6 +323,13 @@ def train_sarvam_lora(
 
     init_adapter: continue from an adapter trained earlier (its LoRA weights and tag embeddings) instead of
     starting a new LoRA from the base model.
+    gradient_checkpointing: recompute activations in the backward pass (less GPU memory, about 30% slower).
+    dynamic_padding: pad each batch to its longest row instead of every row to max_length (faster).
+    save_total_limit: how many checkpoints to keep on disk (each holds the adapter and optimizer state).
+    max_hours: stop after this many hours of training with a final evaluation and checkpoint, so a session
+        with a time limit (Kaggle: 12 h) ends cleanly; the best adapter so far is saved and the run can resume.
+    half_base: on a GPU without bf16 (T4, P100), keep the frozen base model in fp16 and only the trained
+        weights (LoRA, embeddings, output layer) in fp32. Needs about 9 GB instead of 15+ GB.
 
     The four tags (<S2S>, <PHONEMES>, </PHONEMES>, <TEXT>) are new tokens. Their
     embedding rows are included in the saved adapter via modules_to_save so the
@@ -298,7 +349,9 @@ def train_sarvam_lora(
             and getattr(torch.cuda, "is_bf16_supported", lambda: False)()
         )
     use_fp16 = bool(torch.cuda.is_available() and not bf16)
-    print(f"[Sarvam] precision: {'bf16' if bf16 else ('fp16' if use_fp16 else 'fp32')}")
+    half_base = bool(half_base and use_fp16)
+    print(f"[Sarvam] precision: {'bf16' if bf16 else ('fp16' if use_fp16 else 'fp32')}"
+          f"{' (base model stored in fp16)' if half_base else ''}")
 
     tokenizer = AutoTokenizer.from_pretrained(base_model_id, use_fast=True)
     tokenizer.add_special_tokens({"additional_special_tokens": TAGS})
@@ -344,7 +397,7 @@ def train_sarvam_lora(
                 ids = ids[:max_length]
                 lab = lab[:max_length]
 
-            pad = max_length - len(ids)
+            pad = 0 if dynamic_padding else max_length - len(ids)
             input_ids.append(ids + [pad_id] * pad)
             attention_mask.append([1] * len(ids) + [0] * pad)
             labels.append(lab + [-100] * pad)
@@ -371,12 +424,15 @@ def train_sarvam_lora(
 
     model = AutoModelForCausalLM.from_pretrained(
         base_model_id,
-        torch_dtype=torch.bfloat16 if bf16 else torch.float32,
+        torch_dtype=torch.bfloat16 if bf16 else (torch.float16 if half_base else torch.float32),
     )
     if torch.cuda.is_available():
         model.to("cuda")
     model.config.use_cache = False
     model.resize_token_embeddings(len(tokenizer))
+    if gradient_checkpointing:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        model.enable_input_require_grads()
 
     lora_cfg = LoraConfig(
         r=16,
@@ -394,6 +450,11 @@ def train_sarvam_lora(
         model = PeftModel.from_pretrained(model, init_adapter, is_trainable=True)
     else:
         model = get_peft_model(model, lora_cfg)
+    if half_base:
+        # GradScaler cannot unscale fp16 gradients: the weights that train are kept in fp32.
+        for param in model.parameters():
+            if param.requires_grad:
+                param.data = param.data.float()
     model.print_trainable_parameters()
     print(
         "[Sarvam] embed_tokens/lm_head are saved with the adapter so the four new tags "
@@ -415,7 +476,7 @@ def train_sarvam_lora(
         eval_steps=eval_steps,
         save_strategy="steps",
         save_steps=eval_steps,
-        save_total_limit=5,
+        save_total_limit=save_total_limit,
         logging_steps=50,
         load_best_model_at_end=True,
         metric_for_best_model="eval_loss",
@@ -429,11 +490,14 @@ def train_sarvam_lora(
     training_args = TrainingArguments(**training_kwargs)
 
     trainer_kwargs = dict(
+        data_collator=(lambda features: pad_collate(features, pad_id)) if dynamic_padding else None,
         model=model,
         args=training_args,
         train_dataset=tokenized["train"],
         eval_dataset=tokenized["val"],
     )
+    if max_hours:
+        trainer_kwargs["callbacks"] = [time_limit_callback(max_hours)]
     trainer_params = inspect.signature(Trainer.__init__).parameters
     if "processing_class" in trainer_params:
         trainer = Trainer(processing_class=tokenizer, **trainer_kwargs)

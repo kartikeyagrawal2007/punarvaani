@@ -113,3 +113,49 @@ def test_train_passes_options(monkeypatch, tmp_path):
     assert seen["train_jsonl_path"].endswith("train.jsonl") and seen["val_jsonl_path"].endswith("val.jsonl")
     sre.main(["train", "--out_dir", str(tmp_path), "--init_adapter", ""])
     assert seen["init_adapter"] is None
+
+
+def test_pad_collate_pads_to_longest_row():
+    from Models.Sarvam import pad_collate
+
+    batch = pad_collate([{"input_ids": [5, 6, 7], "attention_mask": [1, 1, 1], "labels": [-100, 6, 7]},
+                         {"input_ids": [5], "attention_mask": [1], "labels": [5]}], pad_id=2)
+    assert batch["input_ids"].tolist() == [[5, 6, 7], [5, 2, 2]]
+    assert batch["attention_mask"].tolist() == [[1, 1, 1], [1, 0, 0]]
+    assert batch["labels"].tolist() == [[-100, 6, 7], [5, -100, -100]]
+
+
+def test_train_memory_flags(monkeypatch, tmp_path):
+    import Models.Sarvam as sarvam
+
+    seen = {}
+    monkeypatch.setattr(sarvam, "train_sarvam_lora", lambda **kw: seen.update(kw))
+    sre.main(["train", "--out_dir", str(tmp_path), "--gradient_checkpointing", "--save_total_limit", "2"])
+    assert seen["gradient_checkpointing"] is True and seen["dynamic_padding"] is True and seen["save_total_limit"] == 2
+
+
+def test_time_limit_callback_stops_with_save():
+    from types import SimpleNamespace
+
+    from Models.Sarvam import time_limit_callback
+
+    now = [0.0]
+    cb = time_limit_callback(1.0, clock=lambda: now[0])
+    state = SimpleNamespace(global_step=10)
+    control = SimpleNamespace(should_evaluate=False, should_save=False, should_training_stop=False)
+    cb.on_train_begin(None, state, control)
+    now[0] = 3599
+    cb.on_step_end(None, state, control)
+    assert not control.should_training_stop
+    now[0] = 3601
+    cb.on_step_end(None, state, control)
+    assert control.should_training_stop and control.should_save and control.should_evaluate
+
+
+def test_train_half_base_flag(monkeypatch, tmp_path):
+    import Models.Sarvam as sarvam
+
+    seen = {}
+    monkeypatch.setattr(sarvam, "train_sarvam_lora", lambda **kw: seen.update(kw))
+    sre.main(["train", "--out_dir", str(tmp_path), "--half_base", "--max_hours", "9.5"])
+    assert seen["half_base"] is True and seen["max_hours"] == 9.5
