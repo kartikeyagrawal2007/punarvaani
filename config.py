@@ -7,7 +7,7 @@ import csv
 import os
 import numpy as np
 
-def load_args():
+def load_args(argv=None):
     parser = argparse_lib.ArgumentParser(description="Main")
 
 
@@ -109,7 +109,7 @@ def load_args():
     parser.add_argument('--seed', type=int, default=None,
                         help="Fix the random seed (weight init, data order, dropout) so a run can be repeated with other seeds; default: not fixed")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     return args
 
