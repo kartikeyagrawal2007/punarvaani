@@ -281,6 +281,11 @@ def train(args) -> int:
         eval_steps=args.eval_steps,
         resume_from_checkpoint=args.resume_from,
         init_adapter=args.init_adapter or None,
+        gradient_checkpointing=args.gradient_checkpointing,
+        dynamic_padding=True,
+        save_total_limit=args.save_total_limit,
+        max_hours=args.max_hours,
+        half_base=args.half_base,
     )
     return 0
 
@@ -321,6 +326,10 @@ def main(argv=None) -> int:
     p.add_argument("--max_length", type=int, default=256, help="Tokens per row (prompts are short; 256 is ample)")
     p.add_argument("--eval_steps", type=int, default=500)
     p.add_argument("--resume_from", default=None, help="A checkpoint-NNNN folder in --output_dir to resume from")
+    p.add_argument("--gradient_checkpointing", action="store_true", help="Less GPU memory, about 30%% slower")
+    p.add_argument("--save_total_limit", type=int, default=3, help="Checkpoints kept on disk (about 4 GB each)")
+    p.add_argument("--half_base", action="store_true", help="GPU without bf16 (T4/P100): base model in fp16")
+    p.add_argument("--max_hours", type=float, default=None, help="Stop cleanly (evaluate + save) after this many hours")
 
     args = ap.parse_args(argv)
     return {"measure": measure, "make_data": make_data, "train": train}[args.step](args)
