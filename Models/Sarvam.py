@@ -86,6 +86,41 @@ def validate_sarvam_adapter_compatibility(
     }
 
 
+def load_s2s_tokenizer(adapter_path: Optional[str], base_model_id: str = "sarvamai/sarvam-1", verbose: bool = True):
+    """The tokenizer HindiPhonemeTranslator uses: the adapter's own if it loads, else the base one, plus the four tags.
+
+    1. Load the tokenizer saved with the adapter (to match fine-tuning), if the adapter folder has one.
+    2. If that fails, load the base Sarvam tokenizer instead.
+    3. Register any of the four tags that are missing (in TAGS order, as train_sarvam_lora did), and use EOS as pad.
+    """
+    from transformers import AutoTokenizer
+
+    log = print if verbose else (lambda *a, **k: None)
+    has_own = bool(adapter_path) and os.path.exists(os.path.join(adapter_path, "tokenizer_config.json"))
+    tokenizer_source = adapter_path if has_own else base_model_id
+    log(f"[HindiPhonemeTranslator] Loading tokenizer from '{tokenizer_source}'...", flush=True)
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(tokenizer_source, use_fast=True)
+    except Exception as exc:
+        if tokenizer_source == base_model_id:
+            raise
+        # tokenizer.save_pretrained() on a fast Llama tokenizer can omit
+        # tokenizer.model while tokenizer_config.json still says
+        # LlamaTokenizer. Fall back to the base tokenizer; the missing
+        # tags are added below and keep the same token IDs.
+        log(f"[HindiPhonemeTranslator] Adapter tokenizer failed ({exc}); "
+            "falling back to the base Sarvam tokenizer.", flush=True)
+        tokenizer = AutoTokenizer.from_pretrained(base_model_id, use_fast=True)
+
+    missing_tokens = [t for t in TAGS if t not in tokenizer.get_vocab()]
+    if missing_tokens:
+        log(f"[HindiPhonemeTranslator] Registering missing special tokens: {missing_tokens}")
+        tokenizer.add_special_tokens({"additional_special_tokens": missing_tokens})
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    return tokenizer
+
+
 class HindiPhonemeTranslator:
     """
     Bridge connecting Stage 1 (Video-to-Phoneme CTC) output to Stage 2 (Sarvam-1 Indic LLM).
@@ -128,7 +163,7 @@ class HindiPhonemeTranslator:
         7. Raise explicit error if token IDs or vocabulary mismatch makes adapter unsafe to load.
         """
         try:
-            from transformers import AutoModelForCausalLM, AutoTokenizer
+            from transformers import AutoModelForCausalLM
             from peft import PeftModel
         except ImportError as exc:
             self.is_mock = True
@@ -138,33 +173,8 @@ class HindiPhonemeTranslator:
 
         try:
 
-            # Step 1: Check if adapter directory contains tokenizer files
-            tokenizer_source = self.adapter_path if (self.adapter_path and os.path.exists(os.path.join(self.adapter_path, "tokenizer_config.json"))) else self.base_model_id
-            print(f"[HindiPhonemeTranslator] Loading tokenizer from '{tokenizer_source}'...", flush=True)
-            try:
-                self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_source, use_fast=True)
-            except Exception as exc:
-                if tokenizer_source == self.base_model_id:
-                    raise
-                # tokenizer.save_pretrained() on a fast Llama tokenizer can omit
-                # tokenizer.model while tokenizer_config.json still says
-                # LlamaTokenizer. Fall back to the base tokenizer; the missing
-                # tags are added below and keep the same token IDs.
-                print(
-                    f"[HindiPhonemeTranslator] Adapter tokenizer failed ({exc}); "
-                    "falling back to the base Sarvam tokenizer.",
-                    flush=True,
-                )
-                self.tokenizer = AutoTokenizer.from_pretrained(self.base_model_id, use_fast=True)
-
-            # Step 2 & 3: Check and register missing special tokens
-            missing_tokens = [t for t in TAGS if t not in self.tokenizer.get_vocab()]
-            if missing_tokens:
-                print(f"[HindiPhonemeTranslator] Registering missing special tokens: {missing_tokens}")
-                self.tokenizer.add_special_tokens({"additional_special_tokens": missing_tokens})
-
-            if self.tokenizer.pad_token is None:
-                self.tokenizer.pad_token = self.tokenizer.eos_token
+            # Steps 1-3: tokenizer with the four tags (see load_s2s_tokenizer)
+            self.tokenizer = load_s2s_tokenizer(self.adapter_path, self.base_model_id)
 
             # Step 4: Load base model and resize embeddings
             print(f"[HindiPhonemeTranslator] Loading base model from '{self.base_model_id}'...")
