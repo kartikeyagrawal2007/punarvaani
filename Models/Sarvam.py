@@ -271,10 +271,14 @@ def train_sarvam_lora(
     eval_steps: int = 500,
     resume_from_checkpoint: Optional[str] = None,
     bf16: Optional[bool] = None,
+    init_adapter: Optional[str] = None,
 ):
     """
     Utility function for the teammate fine-tuning Sarvam-1.
     Expects JSONL files with rows: {"prompt": "<S2S>\\n...", "target": "नमस्ते"}.
+
+    init_adapter: continue from an adapter trained earlier (its LoRA weights and tag embeddings) instead of
+    starting a new LoRA from the base model.
 
     The four tags (<S2S>, <PHONEMES>, </PHONEMES>, <TEXT>) are new tokens. Their
     embedding rows are included in the saved adapter via modules_to_save so the
@@ -383,7 +387,13 @@ def train_sarvam_lora(
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
         modules_to_save=["embed_tokens", "lm_head"],
     )
-    model = get_peft_model(model, lora_cfg)
+    if init_adapter:
+        from peft import PeftModel
+
+        print(f"[Sarvam] continuing from the adapter in {init_adapter}")
+        model = PeftModel.from_pretrained(model, init_adapter, is_trainable=True)
+    else:
+        model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()
     print(
         "[Sarvam] embed_tokens/lm_head are saved with the adapter so the four new tags "
