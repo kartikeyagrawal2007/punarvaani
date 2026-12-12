@@ -11,6 +11,9 @@ audio teacher, started from the audio model, 30 epochs) with one thing changed:
   ablate_teacher_only  teacher, but the lip model starts from scratch           -> what the warm start adds
   teacher_seed1/2      the same setting again with other seeds                  -> spread between runs
   teacher_data25/50    the same setting on 25% / 50% of the training clips     -> how error falls with data
+  english_teacher      the front end starts from English-pretrained Auto-AVSR weights, else run 8
+  english_ctc          English-pretrained front end, CTC only                   -> comparison with a published model
+                       (both need the starting points made by scripts/import_english_frontend.py)
 
 Afterwards every model, plus the existing ones, is scored once on the test set (unseen persons). Stage-2
 CER/WER (Sarvam) is computed only for the seed runs, as it is slow.
@@ -45,6 +48,8 @@ def plan(ckpt: str) -> list[dict]:
     audio = os.path.join(ckpt, "stage1_audio.pth")
     teacher = ["--teacher_path", audio]
     init = ["--init_from", audio]
+    eng = os.path.join(ckpt, "english_init.pth")
+    eng_teacher = os.path.join(ckpt, "english_init_teacher.pth")
     runs = [
         dict(name="ablate_init_only", what="audio warm start, CTC only (no teacher)", train=init + ["--seed", "1"]),
         dict(name="ablate_teacher_only", what="audio teacher, lip model from scratch", train=teacher + ["--seed", "1"]),
@@ -63,9 +68,16 @@ def plan(ckpt: str) -> list[dict]:
              train=None),
         dict(name="audio_only", what="audio-only model (reference)", model="stage1_audio.pth", train=None,
              frontend="audio"),
+        # Comparison with a published model: the English-pretrained Auto-AVSR front end (same layout as ours).
+        dict(name="english_teacher", what="English-pretrained front end + best setting (teacher)",
+             train=teacher + ["--init_from", eng_teacher, "--frontend_act", "swish", "--seed", "1"],
+             needs=[eng_teacher], stage2=True),
+        dict(name="english_ctc", what="English-pretrained front end, CTC only",
+             train=["--init_from", eng, "--frontend_act", "swish", "--seed", "1"], needs=[eng]),
     ]  # fmt: skip
     for r in runs:
         r.setdefault("stage2", False)
+        r.setdefault("needs", [])
         r.setdefault("model", f"stage1_{r['name']}.pth")
         r["model_path"] = os.path.join(ckpt, r["model"])
     return runs
@@ -183,6 +195,8 @@ def main(argv=None) -> int:
     if args.list:
         for r in runs:
             state = "done" if evaluated(r) else ("trained" if os.path.exists(r["model_path"]) else "to do")
+            if state == "to do" and any(not os.path.exists(n) for n in r["needs"]):
+                state = "needs import"
             print(f"  {r['name']:<20} {state:<8} {r['what']}")
         print(f"\nResults: {write_results(runs, out_dir)}")
         return 0
@@ -194,6 +208,12 @@ def main(argv=None) -> int:
             print(f"[{i}/{len(todo)}] {r['name']}: already evaluated, skipping")
             continue
         print(f"\n[{i}/{len(todo)}] {r['name']}: {r['what']}")
+        absent = [n for n in r["needs"] if not os.path.exists(n)]
+        if absent and r["train"] is not None and not os.path.exists(r["model_path"]):
+            print(f"[{r['name']}] missing {', '.join(absent)}: make it with scripts/import_english_frontend.py "
+                  "(see its docstring); skipping")
+            failed.append(r["name"])
+            continue
         if r["train"] is not None:
             cmd = train_cmd(r, args.data, args.device)
             if args.dry_run:

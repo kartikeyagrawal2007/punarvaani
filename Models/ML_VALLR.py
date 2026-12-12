@@ -320,9 +320,18 @@ class TemporalAdapter(nn.Module):
 # 3D-CNN + ResNet-18 lip front end
 # ==========================================
 
+def _activation(name: str):
+    if name == "relu":
+        return F.relu
+    if name == "swish":
+        return F.silu
+    raise ValueError(f"activation must be 'relu' or 'swish', got {name!r}")
+
+
 class _BasicBlock(nn.Module):
-    def __init__(self, in_ch: int, out_ch: int, stride: int = 1):
+    def __init__(self, in_ch: int, out_ch: int, stride: int = 1, act: str = "relu"):
         super().__init__()
+        self.act = _activation(act)
         self.conv1 = nn.Conv2d(in_ch, out_ch, 3, stride, 1, bias=False)
         self.bn1 = nn.BatchNorm2d(out_ch)
         self.conv2 = nn.Conv2d(out_ch, out_ch, 3, 1, 1, bias=False)
@@ -332,9 +341,9 @@ class _BasicBlock(nn.Module):
             self.down = nn.Sequential(nn.Conv2d(in_ch, out_ch, 1, stride, bias=False), nn.BatchNorm2d(out_ch))
 
     def forward(self, x):
-        out = F.relu(self.bn1(self.conv1(x)), inplace=True)
+        out = self.act(self.bn1(self.conv1(x)))
         out = self.bn2(self.conv2(out))
-        return F.relu(out + (x if self.down is None else self.down(x)), inplace=True)
+        return self.act(out + (x if self.down is None else self.down(x)))
 
 
 class LipResNetFrontend(nn.Module):
@@ -348,19 +357,27 @@ class LipResNetFrontend(nn.Module):
     Frames are turned grey, resized to 96x96 and cropped to 88x88: a random crop plus a random horizontal
     flip per clip during training, the centre crop otherwise. Batch norm only ever sees real frames, so
     padding never changes a clip's features.
+
+    act="swish" (SiLU) matches the published English lip-reading front end of Auto-AVSR (same layout), so its
+    weights can be loaded (scripts/import_english_frontend.py). A swish model keeps a 'swish_flag' buffer so the
+    saved weights say which activation they need.
     """
     RESIZE = 96
     CROP = 88
     MEAN = 0.421
     STD = 0.165
 
-    def __init__(self):
+    def __init__(self, act: str = "relu"):
         super().__init__()
+        self.act_name = act
+        self.act = _activation(act)
+        if act == "swish":
+            self.register_buffer("swish_flag", torch.ones(1))
         self.stem = nn.Conv3d(1, 64, kernel_size=(5, 7, 7), stride=(1, 2, 2), padding=(2, 3, 3), bias=False)
         self.stem_bn = nn.BatchNorm2d(64)
         layers, in_ch = [], 64
         for out_ch, stride in ((64, 1), (128, 2), (256, 2), (512, 2)):
-            layers += [_BasicBlock(in_ch, out_ch, stride), _BasicBlock(out_ch, out_ch, 1)]
+            layers += [_BasicBlock(in_ch, out_ch, stride, act), _BasicBlock(out_ch, out_ch, 1, act)]
             in_ch = out_ch
         self.trunk = nn.Sequential(*layers)
         self.out_dim = 512
@@ -402,7 +419,7 @@ class LipResNetFrontend(nn.Module):
         x = x.permute(0, 2, 1, 3, 4)                      # (B, T, 64, 44, 44)
         valid = frame_valid.reshape(-1)
         real = x.reshape(B * T, *x.shape[2:])[valid]      # batch norm sees real frames only
-        real = F.relu(self.stem_bn(real), inplace=True)
+        real = self.act(self.stem_bn(real))
         real = F.max_pool2d(real, kernel_size=3, stride=2, padding=1)
         real = self.trunk(real)
         real = real.mean(dim=(2, 3))                      # (N_real, 512)
@@ -438,12 +455,16 @@ def stage1_kwargs_from_state_dict(state_dict: dict) -> dict:
     if not any(k.startswith("frontend.") for k in state_dict):
         return {"frontend": "vit"}
     layers = {int(k.split(".")[2]) for k in state_dict if k.startswith("backend.layers.")}
-    return {
-        "frontend": "audio" if "frontend.net.0.weight" in state_dict else "resnet",
+    frontend = "audio" if "frontend.net.0.weight" in state_dict else "resnet"
+    out = {
+        "frontend": frontend,
         "backend_dim": int(state_dict["frontend_proj.weight"].shape[0]),
         "backend_layers": len(layers),
         "audio_head": "audio_head.weight" in state_dict,
     }
+    if frontend == "resnet":
+        out["frontend_act"] = "swish" if "frontend.swish_flag" in state_dict else "relu"
+    return out
 
 
 # ============================
@@ -487,6 +508,7 @@ class VALLR(nn.Module):
         backend_layers: int = 6,
         backend_dropout: float = 0.1,
         audio_head: bool = False,  # resnet only: also predict each frame's audio features (audio-guided training)
+        frontend_act: str = "relu",  # resnet only: "swish" for the English-pretrained (Auto-AVSR) front end
     ):
         super().__init__()
         if frontend not in ("vit", "resnet", "audio"):
@@ -504,7 +526,7 @@ class VALLR(nn.Module):
                 raise ValueError("--temporal_upsample_factor must be a multiple of the tubelet size (2) for this front end")
             # Per-frame features, so the adapter upsamples by factor/tubelet to keep the same CTC length
             # (ceil(frames / tubelet) * factor) that the dataset and collate already assume.
-            self.frontend = LipResNetFrontend() if frontend == "resnet" else AudioFrameFrontend()
+            self.frontend = LipResNetFrontend(frontend_act) if frontend == "resnet" else AudioFrameFrontend()
             self.audio_head = nn.Linear(backend_dim, 320) if (audio_head and frontend == "resnet") else None
             self.frontend_proj = nn.Linear(self.frontend.out_dim, backend_dim)
             layer = nn.TransformerEncoderLayer(

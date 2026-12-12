@@ -54,6 +54,7 @@ def _model_kwargs(args, num_classes: int):
         backend_dim=getattr(args, "backend_dim", 256),
         backend_layers=getattr(args, "backend_layers", 6),
         audio_head=getattr(args, "audio_weight", 0.0) > 0,
+        frontend_act=getattr(args, "frontend_act", "relu"),
     )
 
 

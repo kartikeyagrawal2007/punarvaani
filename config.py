@@ -65,6 +65,9 @@ def load_args(argv=None):
                         help="Continue training from <save_model_path>_last.pt (written after every epoch) instead of epoch 1")
 
     # Architectural parameters
+    parser.add_argument('--frontend_act', type=str, default='relu', choices=['relu', 'swish'],
+                        help="Activation of the ResNet front end: 'swish' for the English-pretrained (Auto-AVSR) "
+                             "weights made by scripts/import_english_frontend.py")
     parser.add_argument('--temporal_upsample_factor', type=int, default=4, help="Learned temporal upsampling factor in TemporalAdapter")
     parser.add_argument('--max_invalid_sample_pct', type=float, default=10.0, help="Maximum allowed percentage of invalid CTC samples per epoch")
     parser.add_argument('--eval_batch_size', type=int, default=4, help="Batch size for validation and evaluation mode")
