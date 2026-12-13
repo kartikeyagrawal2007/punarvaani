@@ -97,3 +97,14 @@ def test_paper_runs_lists_the_english_runs(tmp_path, capsys):
     assert paper_runs.main(["--data", str(tmp_path), "--ckpt", str(tmp_path), "--list"]) == 0
     out = capsys.readouterr().out
     assert "english_teacher" in out and "needs import" in out
+
+
+def test_english_seed_repeats_are_queued(tmp_path):
+    from scripts import paper_runs
+
+    runs = {r["name"]: r for r in paper_runs.plan(str(tmp_path))}
+    for seed in ("2", "3"):
+        r = runs[f"english_teacher_seed{seed}"]
+        assert r["train"][-2:] == ["--seed", seed] and "--teacher_path" in r["train"]
+        assert "--frontend_act" in r["train"] and not r["stage2"]
+        assert r["model_path"].endswith(f"stage1_english_teacher_seed{seed}.pth")

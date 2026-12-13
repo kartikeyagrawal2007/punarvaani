@@ -13,6 +13,7 @@ audio teacher, started from the audio model, 30 epochs) with one thing changed:
   teacher_data25/50    the same setting on 25% / 50% of the training clips     -> how error falls with data
   english_teacher      the front end starts from English-pretrained Auto-AVSR weights, else run 8
   english_ctc          English-pretrained front end, CTC only                   -> comparison with a published model
+  english_teacher_seed2/3  english_teacher again with other seeds             -> spread of the best model
                        (both need the starting points made by scripts/import_english_frontend.py)
 
 Afterwards every model, plus the existing ones, is scored once on the test set (unseen persons). Stage-2
@@ -72,6 +73,12 @@ def plan(ckpt: str) -> list[dict]:
         dict(name="english_teacher", what="English-pretrained front end + best setting (teacher)",
              train=teacher + ["--init_from", eng_teacher, "--frontend_act", "swish", "--seed", "1"],
              needs=[eng_teacher], stage2=True),
+        dict(name="english_teacher_seed2", what="English front end + teacher, seed 2",
+             train=teacher + ["--init_from", eng_teacher, "--frontend_act", "swish", "--seed", "2"],
+             needs=[eng_teacher]),
+        dict(name="english_teacher_seed3", what="English front end + teacher, seed 3",
+             train=teacher + ["--init_from", eng_teacher, "--frontend_act", "swish", "--seed", "3"],
+             needs=[eng_teacher]),
         dict(name="english_ctc", what="English-pretrained front end, CTC only",
              train=["--init_from", eng, "--frontend_act", "swish", "--seed", "1"], needs=[eng]),
     ]  # fmt: skip
